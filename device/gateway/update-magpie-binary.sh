@@ -40,15 +40,25 @@ else
   PULLER="${NOKEYOUT_PULLER:-/usr/local/lib/nokeyout/bin/magpie-pull}"
   if [ -x "$PULLER" ]; then
     # 首选：静态 OCI 直取器（Buildroot 目标同可用）
+    # 国内直连 ghcr.io 常常连上却不给数据、一挂就是几十分钟；每次都加硬超时，
+    # 超时/失败立刻换 nju 镜像（这条路径由面板或更新器拉起，没人看得见它卡住）。
+    TMO=""
+    command -v timeout >/dev/null 2>&1 && TMO="timeout 300"
     echo "  magpie-pull $IMG"
-    "$PULLER" "$IMG" -o "/tmp/magpie-$NEWVER" || "$PULLER" "ghcr.nju.edu.cn/yetone/magpie:$NEWVER" -o "/tmp/magpie-$NEWVER" || \
-      die "OCI 直取失败"
+    if ! $TMO "$PULLER" "$IMG" -o "/tmp/magpie-$NEWVER"; then
+      rm -f "/tmp/magpie-$NEWVER"
+      echo "  ghcr 不可用/超时，换 ghcr.nju.edu.cn"
+      $TMO "$PULLER" "ghcr.nju.edu.cn/yetone/magpie:$NEWVER" -o "/tmp/magpie-$NEWVER" || \
+        die "OCI 直取失败（ghcr 与 nju 都不可用；可先把二进制预置到 /tmp/magpie-$NEWVER）"
+    fi
   else
     # 回退：docker 拉起守护进程提二进制（arm64 与 docker 分叉均测过）
     systemctl is-active --quiet docker 2>/dev/null || systemctl start docker
     echo "  docker pull $IMG"
-    docker pull --quiet "$IMG" >/dev/null 2>&1 || \
-      docker pull --quiet "ghcr.nju.edu.cn/yetone/magpie:$NEWVER" >/dev/null 2>&1 || \
+    TMO=""
+    command -v timeout >/dev/null 2>&1 && TMO="timeout 600"
+    $TMO docker pull --quiet "$IMG" >/dev/null 2>&1 || \
+      $TMO docker pull --quiet "ghcr.nju.edu.cn/yetone/magpie:$NEWVER" >/dev/null 2>&1 || \
       die "拉取镜像失败（ghcr denied 时用 ghcr.nju.edu.cn；或先 docker pull 好再跑）"
     CID=$(docker create "$IMG" 2>/dev/null)
     [ -n "$CID" ] || die "docker create 失败"

@@ -180,6 +180,17 @@ id nokeyout >/dev/null 2>&1 || run "useradd --system --shell /usr/sbin/nologin -
     run "install -m 0644 '$HERE/../update/release.pub' /etc/nokeyout/release.pub"
     echo "  release.pub: 已安装"
   fi
+  # 更新代理/镜像配置：面板经 sudo 调用会丢环境变量，只能落成文件。
+  # 已存在就不动（设备自己的选择优先）。
+  if [ ! -f "$ETC/update.env" ]; then
+    if [ -s "$HERE/../update/update.env" ]; then
+      run "install -m 0644 '$HERE/../update/update.env' $ETC/update.env"
+      echo "  update.env: 随包安装（含预设代理/镜像）"
+    elif [ -s "$HERE/../update/update.env.sample" ]; then
+      run "install -m 0644 '$HERE/../update/update.env.sample' $ETC/update.env"
+      echo "  update.env: 模板已安装（默认直连）"
+    fi
+  fi
   run "install -d -m 0755 /usr/local/lib/nokeyout /usr/local/lib/nokeyout/bin"
   # 静态 OCI 直取器：magpie arm64 更新
   if [ -f "$HERE/../tools/magpie-pull/magpie-pull" ]; then

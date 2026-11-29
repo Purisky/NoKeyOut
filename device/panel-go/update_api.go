@@ -71,7 +71,9 @@ func (p *panel) updateInstall(w http.ResponseWriter, r *http.Request) {
 		p.errJSON(w, r, 401, "no session")
 		return
 	}
-	rc, out, errs := runUpdateCmd(true, 900*time.Second, "install")
+	// 下载在子进程里带断点续传与重试，慢链路（~70 KB/s）下 46 MB 也要十几分钟，
+	// 再叠上多次续传，900s 太紧；这里只限住 HTTP 请求本身，安装已交给独立 unit。
+	rc, out, errs := runUpdateCmd(true, 1800*time.Second, "install")
 	if rc != 0 {
 		p.errJSON(w, r, 502, firstNonEmpty(errs, out, "install failed"))
 		return

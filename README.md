@@ -125,6 +125,10 @@ nokeyout-update rollback
 
 The release written at flash time is the initial baseline. First boot installs that exact version; it does not fetch or update to a newer release.
 
+`install` deploys NoKeyOut and then moves magpie to the version the signed manifest pins (`"magpie"`), using the same pull/switch/smoke/rollback path as the System tab. If NoKeyOut is already current but magpie is behind, `install` only updates magpie.
+
+The asset download resumes across resets and retries each source; a proxy or fallback mirror list can be put in `/etc/nokeyout/update.env` (see `device/update/update.env.sample`), because the panel calls the updater through `sudo`, which drops environment variables.
+
 ## License
 
 MIT. See `LICENSE`.

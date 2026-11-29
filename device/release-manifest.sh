@@ -37,10 +37,33 @@ OUT_DIR="$(dirname "$TAR")"
 OUT="$OUT_DIR/manifest.json"
 MIN="${NOKEYOUT_MIN_VERSION:-}"
 MAGPIE="${NOKEYOUT_MAGPIE_VERSION:-0.1.5057}"
+if [ -z "${NOKEYOUT_MAGPIE_VERSION:-}" ]; then
+  echo "⚠️ 未设置 NOKEYOUT_MAGPIE_VERSION：manifest 会写 $MAGPIE（老版本），设备不会自动升级 magpie" >&2
+fi
 NOTES="${NOKEYOUT_RELEASE_NOTES:-}"
 ISSUED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+# 备用下载源（可选）：NOKEYOUT_MIRRORS="https://a/nokeyout-0.3.1-linux-arm64.tar.gz,https://b/..."
+# 设备侧按顺序回退，镜像必须与原文件同名同 sha256。
+MIRRORS_JSON=""
+if [ -n "${NOKEYOUT_MIRRORS:-}" ]; then
+  IFS=',' read -ra MIRARR <<<"$NOKEYOUT_MIRRORS"
+  for m in "${MIRARR[@]}"; do
+    m="$(printf '%s' "$m" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$m" ] || continue
+    [[ "$m" == https://* ]] || { echo "mirror 必须是 https://: $m" >&2; exit 1; }
+    MIRRORS_JSON+="${MIRRORS_JSON:+, }\"$(json_escape "$m")\""
+  done
+fi
+# 拼成一段尾部文本：直接在 heredoc 里用 ${VAR:+...} 会被引号剥离删掉引号，
+# 造成镜子字段变成非字符串键。
+if [ -n "$MIRRORS_JSON" ]; then
+  ASSET_TAIL=$(printf ',\n      "mirrors": [%s]' "$MIRRORS_JSON")
+else
+  ASSET_TAIL=""
+fi
 
 cat > "$OUT" <<EOF
 {
@@ -55,7 +78,7 @@ cat > "$OUT" <<EOF
     "linux-$ARCH": {
       "url": "$BASE/$NAME",
       "sha256": "$SHA",
-      "size": $SIZE
+      "size": $SIZE$ASSET_TAIL
     }
   }
 }
