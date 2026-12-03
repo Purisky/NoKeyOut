@@ -36,7 +36,7 @@ SIZE=$(stat -c%s "$TAR")
 OUT_DIR="$(dirname "$TAR")"
 OUT="$OUT_DIR/manifest.json"
 MIN="${NOKEYOUT_MIN_VERSION:-}"
-MAGPIE="${NOKEYOUT_MAGPIE_VERSION:-0.1.5445}"
+MAGPIE="${NOKEYOUT_MAGPIE_VERSION:-0.1.5558}"
 if [ -z "${NOKEYOUT_MAGPIE_VERSION:-}" ]; then
   echo "⚠️ 未设置 NOKEYOUT_MAGPIE_VERSION：manifest 会写 $MAGPIE（老版本），设备不会自动升级 magpie" >&2
 fi
