@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "version": "0.4.34",
+  "version": "0.4.35",
   "channel": "stable",
   "minVersion": "",
   "magpie": "0.1.5558",
-  "issuedAt": "2026-12-03T21:12:14Z",
-  "notes": "",
+  "issuedAt": "2026-12-04T10:44:02Z",
+  "notes": "observability: hourly journal flush + per-minute metrics; softdog watchdog + panic=10; switchd boot deadlock fix; gateway pull retries + nk-deploy magpie sync; panel screen layout",
   "assets": {
     "linux-arm64": {
-      "url": "https://github.com/Purisky/NoKeyOut/releases/download/v0.4.34/nokeyout-0.4.34-linux-arm64.tar.gz",
-      "sha256": "cc3b4b784fac965d52edd7a6719002dfb64ec1a29e0a2b93c236143a5b3f0b59",
-      "size": 48348895
+      "url": "https://github.com/Purisky/NoKeyOut/releases/download/v0.4.35/nokeyout-0.4.35-linux-arm64.tar.gz",
+      "sha256": "bde20adb25f615f52ccfafe7269ff15d78a21eed171cf26c3195473195e5041b",
+      "size": 50041942
     }
   }
 }
