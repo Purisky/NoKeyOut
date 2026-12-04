@@ -389,11 +389,13 @@ echo "  观测: journal 每小时落盘；/var/lib/nokeyout/metrics/metrics.json
 
 say "7/7 自检"
 up=0
-for i in $(seq 1 20); do
+# 冷启动时 panel 会在监听前全量扫一遍 magpie 流水（重启/上电后 78MB 从 SD 读，
+# 这块板实测要 40~60s）；20s 会把正常启动误判成失败并回滚。
+for i in $(seq 1 120); do
   if curl -fsSk "https://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then up=1; break; fi
   sleep 1
 done
-[ "$up" = 1 ] || { echo "  ❌ $PORT 自检失败（20s 未就绪）"; exit 1; }
+[ "$up" = 1 ] || { echo "  ❌ $PORT 自检失败（120s 未就绪）"; exit 1; }
 run "curl -fsSk https://127.0.0.1:$PORT/healthz"
 echo
 echo "管理面:  https://$IP:$PORT/"
