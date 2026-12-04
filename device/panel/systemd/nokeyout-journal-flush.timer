@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly journal flush (Armbian ramlog only flushes at logrotate)
+
+[Timer]
+OnCalendar=hourly
+AccuracySec=1min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

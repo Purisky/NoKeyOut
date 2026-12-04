@@ -1,0 +1,12 @@
+[Unit]
+Description=NoKeyOut per-minute metrics snapshot (crash diagnostics)
+After=local-fs.target
+# 采集只读 /proc 与 /sys；失败不影响任何业务单元
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nokeyout-metrics
+Nice=10
+IOSchedulingClass=idle
+# SD 卡卡顿或挂起时别让一次采集拖住下一次
+TimeoutStartSec=30
+TimeoutStopSec=10

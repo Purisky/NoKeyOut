@@ -12,6 +12,8 @@ ExecStartPre=/usr/local/bin/nokeyout-switchd --once
 ExecStart=/usr/local/bin/nokeyout-switchd
 Restart=always
 RestartSec=1
+# --once 卡在 GPIO/启停 job 时快速失败重启，不要拖满默认 90s
+TimeoutStartSec=30
 
 [Install]
 WantedBy=multi-user.target

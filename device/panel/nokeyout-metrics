@@ -1,0 +1,198 @@
+#!/bin/sh
+# nokeyout-metrics —— 每分钟一份系统/进程快照，直接落 SD 并 sync，供死机后分析。
+#
+# 目的（2026-12-03 整机挂起却无日志）：RAM 里的 journal 断电即丢，所以这里绕过
+# journal，把关键指标按分钟写进 /var/lib/nokeyout/metrics/metrics.jsonl：
+#   · 全局 CPU（busy/iowait）、loadavg、uptime
+#   · 内存、/proc/vmstat 的 oom_kill/换页计数
+#   · PSI（cpu/memory/io 的 some/full，I/O 卡死时 io 会先涨）
+#   · mmcblk1 的 I/O 计数（SD 卡控制器卡顿的直接证据）
+#   · 每个进程的 RSS 与这一分钟内的 CPU 占用（来自 /proc/<pid>/stat 差分）
+#   · 三个 NoKeyOut 服务的 MemoryCurrent / CPUUsageNSec / TasksCurrent
+#   · 温度：/sys/class/thermal 与 hwmon（本机 DTB 未暴露，留空数组）
+#
+# 每个快照后 sync 该文件；同步失败或卡住（SD 卡故障）不阻塞下一次采集。
+# 轮转：超过 32 MiB 压成 .1.gz，保留最近 3 个。
+set -u
+
+OUT_DIR=/var/lib/nokeyout/metrics
+OUT=$OUT_DIR/metrics.jsonl
+STATE=/run/nokeyout-metrics
+MAX_BYTES=33554432
+KEEP=3
+
+mkdir -p "$OUT_DIR" "$STATE" 2>/dev/null || exit 0
+chown nokeyout:nokeyout "$OUT_DIR" 2>/dev/null || true
+
+now=$(date +%s)
+iso=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
+# dt 用 uptime（单调）而不是墙钟：NTP 跳时不会把 CPU 百分比算歪
+read -r up _ < /proc/uptime
+up_int=${up%.*}
+prev_up=0; first=0
+if [ -f "$STATE/up" ]; then
+  prev_up=$(cat "$STATE/up" 2>/dev/null || echo 0)
+else
+  first=1
+fi
+dt=$((up_int - prev_up)); [ "$dt" -gt 0 ] || dt=1
+printf '%s\n' "$up_int" > "$STATE/up"
+
+# 十分之一个百分点的整数运算；负数按 0 处理。
+fmt10() { printf '%d.%d' "$(( $1 / 10 ))" "$(( $1 % 10 ))"; }
+
+# ---- 全局 CPU（按上次快照相减）----
+set -- $(sed -n '1p' /proc/stat)
+u=$2; ni=$3; sy=$4; idl=$5; iow=$6; irq=$7; sirq=$8; stl=$9
+tot=$((u+ni+sy+idl+iow+irq+sirq+stl))
+busy=$((tot-idl-iow))
+ptot=0; pbusy=0; piow=0
+[ -f "$STATE/cpu" ] && read -r ptot pbusy piow < "$STATE/cpu"
+dtot=$((tot-ptot)); [ "$dtot" -gt 0 ] || dtot=1
+dbusy=$((busy-pbusy)); [ "$dbusy" -ge 0 ] || dbusy=0
+diow=$((iow-piow));     [ "$diow" -ge 0 ] || diow=0
+cb10=$((dbusy*1000/dtot)); ci10=$((diow*1000/dtot))
+printf '%s %s %s\n' "$tot" "$busy" "$iow" > "$STATE/cpu"
+
+# ---- loadavg / 内存 / vmstat ----
+read -r l1 l2 l3 running lastpid < /proc/loadavg
+mem=$(awk 'BEGIN{sep=""} /^(MemTotal|MemFree|MemAvailable|Buffers|Cached|Dirty|Writeback|SwapTotal|SwapFree):/{k=$1;sub(":","",k);printf "%s\"%s\":%s",sep,k,$2;sep=","}' /proc/meminfo 2>/dev/null)
+vm=$(awk 'BEGIN{sep=""} /^(oom_kill|pgmajfault|pswpin|pswpout) /{printf "%s\"%s\":%s",sep,$1,$2;sep=","}' /proc/vmstat 2>/dev/null)
+
+# ---- PSI ----
+psi=""
+for f in cpu memory io; do
+  [ -r "/proc/pressure/$f" ] || continue
+  some=$(sed -n '1p' "/proc/pressure/$f" 2>/dev/null); some=${some#some }
+  full=$(sed -n '2p' "/proc/pressure/$f" 2>/dev/null); full=${full#full }
+  psi="$psi,\"$f\":{\"some\":\"$some\",\"full\":\"$full\"}"
+done
+psi=${psi#,}
+
+# ---- SD 卡 I/O 计数 ----
+mmc=null
+if [ -r /sys/block/mmcblk1/stat ]; then
+  mmc=$(awk 'NF>=11{printf "{\"read_ios\":%s,\"read_sectors\":%s,\"write_ios\":%s,\"write_sectors\":%s,\"io_ticks\":%s,\"time_in_queue\":%s}", $1,$3,$5,$7,$10,$11}' /sys/block/mmcblk1/stat 2>/dev/null)
+  [ -n "$mmc" ] || mmc=null
+fi
+
+# ---- 温度（本机没有 thermal zone / hwmon 时留空）----
+temps=""
+for t in /sys/class/thermal/thermal_zone*/temp; do
+  [ -r "$t" ] || continue
+  z=${t%/temp}; z=${z##*/}
+  ty=$(cat "$z/type" 2>/dev/null | sed 's/["\\]/ /g')
+  v=$(cat "$t" 2>/dev/null)
+  case "$v" in ''|*[!0-9-]*) continue;; esac
+  temps="$temps,\"$z\":{\"type\":\"$ty\",\"millic\":$v}"
+done
+for t in /sys/class/hwmon/hwmon*/temp*_input; do
+  [ -r "$t" ] || continue
+  h=${t%/*}; z=${t##*/}; z=${z%_input}
+  nm=$(cat "$h/name" 2>/dev/null | sed 's/["\\]/ /g')
+  v=$(cat "$t" 2>/dev/null)
+  case "$v" in ''|*[!0-9-]*) continue;; esac
+  temps="$temps,\"$nm/$z\":{\"millic\":$v}"
+done
+for t in /sys/bus/iio/devices/iio:device*/in_temp*_input; do
+  [ -r "$t" ] || continue
+  h=${t%/*}; z=${t##*/}; z=${z%_input}
+  nm=$(cat "$h/name" 2>/dev/null | sed 's/["\\]/ /g')
+  v=$(cat "$t" 2>/dev/null)
+  case "$v" in ''|*[!0-9-]*) continue;; esac
+  temps="$temps,\"$nm/$z\":{\"millic\":$v}"
+done
+temps=${temps#,}
+
+# ---- 三个服务的占用 ----
+svc=""
+for u in nokeyout-panel nokeyout-magpie-binary nokeyout-switch; do
+  m=$(systemctl show -p MemoryCurrent --value "$u" 2>/dev/null)
+  c=$(systemctl show -p CPUUsageNSec --value "$u" 2>/dev/null)
+  n=$(systemctl show -p TasksCurrent --value "$u" 2>/dev/null)
+  case "$m" in ''|*[!0-9]*) m=0;; esac
+  case "$c" in ''|*[!0-9]*) c=0;; esac
+  case "$n" in ''|*[!0-9]*) n=0;; esac
+  svc="$svc,\"$u\":{\"mem\":$m,\"cpu_ns\":$c,\"tasks\":$n}"
+done
+svc=${svc#,}
+
+# ---- 每个进程：RSS + 本分钟 CPU（/proc/<pid>/stat 差分）----
+prevproc=$STATE/proc
+newproc=$STATE/proc.new
+: > "$newproc"
+# 一次 awk 解析全部 /proc/<pid>/stat，避免每进程 4~5 个 fork（129 进程≈4s CPU）
+procs=$(awk -v newfile="$newproc" -v prevfile="$prevproc" -v hz="$hz" -v dt="$dt" -v first="$first" '
+BEGIN {
+  while ((getline ln < prevfile) > 0) {
+    split(ln, a, " ")
+    if (a[1] != "") pj[a[1]] = a[2]
+  }
+  close(prevfile)
+  out = ""; sep = ""
+}
+{
+  line = $0
+  f = index(line, "(")
+  if (f == 0) next
+  l = 0
+  for (i = length(line); i > f; i--) if (substr(line, i, 1) == ")") { l = i; break }
+  if (l == 0) next
+  comm = substr(line, f + 1, l - f - 1)
+  gsub(/["\\]/, " ", comm)
+  pid = $1
+  nf = split(substr(line, l + 2), s, " ")
+  if (nf < 22) next
+  j = s[12] + s[13]
+  rss = s[22]
+  p = 0
+  if (first + 0 != 1) {
+    d = j - (pid in pj ? pj[pid] : j)
+    if (d < 0) d = 0
+    p = d * 1000 / (hz * dt)
+  }
+  print pid, j, rss > newfile
+  out = out sep sprintf("{\"pid\":%s,\"n\":\"%s\",\"rss\":%d,\"cpu\":%.1f}", pid, comm, rss * 4, p / 10)
+  sep = ","
+}
+END { printf "%s", out }
+' /proc/[0-9]*/stat 2>/dev/null)
+mv -f "$newproc" "$prevproc"
+
+sw=$(cat /var/lib/nokeyout/switch-state 2>/dev/null || echo unknown)
+# CPU 频率（没有温度传感器时，降频是判断热/功耗限制的替代信号）
+freq=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null || echo 0)
+case "$freq" in ''|*[!0-9]*) freq=0;; esac
+
+line=$(printf '{"t":%s,"iso":"%s","dt":%s,"up":%s,"load":[%s,%s,%s],"cpufreq_khz":%s,"cpu":{"busy":%s,"iowait":%s},"mem":{%s},"vm":{%s},"psi":{%s},"mmc":%s,"temp":{%s},"switch":"%s","services":{%s},"procs":[%s]}' \
+  "$now" "$iso" "$dt" "$up" "$l1" "$l2" "$l3" "$freq" \
+  "$(fmt10 "$cb10")" "$(fmt10 "$ci10")" \
+  "$mem" "$vm" "$psi" "$mmc" "$temps" "$sw" "$svc" "$procs")
+
+printf '%s\n' "$line" >> "$OUT" 2>/dev/null || exit 0
+chown nokeyout:nokeyout "$OUT" 2>/dev/null || true
+if command -v timeout >/dev/null 2>&1; then
+  timeout 5 sync "$OUT" 2>/dev/null || true
+else
+  sync "$OUT" 2>/dev/null || true
+fi
+
+# ---- 轮转 ----
+sz=$(wc -c < "$OUT" 2>/dev/null || echo 0)
+if [ "${sz:-0}" -gt "$MAX_BYTES" ]; then
+  i=$KEEP
+  while [ "$i" -gt 1 ]; do
+    [ -f "$OUT.$((i-1)).gz" ] && mv -f "$OUT.$((i-1)).gz" "$OUT.$i.gz"
+    i=$((i-1))
+  done
+  if command -v gzip >/dev/null 2>&1 && gzip -c "$OUT" > "$OUT.1.gz.tmp" 2>/dev/null; then
+    mv -f "$OUT.1.gz.tmp" "$OUT.1.gz"; rm -f "$OUT"
+    chown nokeyout:nokeyout "$OUT.1.gz" 2>/dev/null || true
+  else
+    rm -f "$OUT.1.gz.tmp"
+    mv -f "$OUT" "$OUT.1"
+    chown nokeyout:nokeyout "$OUT.1" 2>/dev/null || true
+  fi
+fi
+exit 0

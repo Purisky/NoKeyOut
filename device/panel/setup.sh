@@ -202,6 +202,22 @@ id nokeyout >/dev/null 2>&1 || run "useradd --system --shell /usr/sbin/nologin -
   run "install -m 0755 '$HERE/../gateway/update-magpie.sh' /usr/local/lib/nokeyout/update-magpie.sh"
   [ -f "$HERE/../gateway/update-magpie-binary.sh" ] && \
     run "install -m 0755 '$HERE/../gateway/update-magpie-binary.sh' /usr/local/lib/nokeyout/update-magpie-binary.sh"
+  # 本包锁定的 magpie 版本：nk-deploy 据此把网关跟到同版本。≤0.4.28 的更新器
+  # 没有部署后升级这一步，从包里取版本才能让网关随 NoKeyOut 一起更新。
+  MV=""
+  if [ -s "$HERE/../MAGPIE_VERSION" ]; then
+    MV=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' "$HERE/../MAGPIE_VERSION" | head -1 || true)
+  fi
+  if [ -z "$MV" ] && [ -x "$HERE/../gateway/bin/magpie" ]; then
+    MV=$("$HERE/../gateway/bin/magpie" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+  fi
+  if [ -n "$MV" ]; then
+    run "printf '%s\n' '$MV' > /var/lib/nokeyout/magpie-target"
+    echo "  magpie 目标版本: $MV（随 NoKeyOut 一起升级）"
+  else
+    # 包里没有 magpie 信息：清掉上一轮的目标，别让 nk-deploy 误升到旧版本
+    run "rm -f /var/lib/nokeyout/magpie-target"
+  fi
   run "printf 'nokeyout ALL=(root) NOPASSWD: /usr/local/bin/nokeyout-magpie-cli, /usr/bin/chpasswd, /usr/local/bin/nokeyout-auth, /usr/local/bin/nokeyout-upgrade, /usr/local/bin/nokeyout-update\n' > /etc/sudoers.d/nokeyout-panel"
   run "chmod 440 /etc/sudoers.d/nokeyout-panel"
   run "visudo -c | tail -1"
@@ -336,6 +352,39 @@ run "systemctl enable nokeyout-switch.service"
 run "systemctl restart nokeyout-switch.service"
 [ "${NEED_REBOOT:-0}" = 1 ] && echo "  ⚠️ 设备树门控上拉是新加的：执行 reboot 后才生效"
 echo "  switch: LOCK ⇒ 停 ssh + 踢会话 + 关 :8443；ADMIN ⇒ 恢复"
+
+say "6c/7 观测与自愈"
+# 2026-12-03 整机挂起后无任何日志：Armbian ramlog 把 journal 留在 RAM，只有每日
+# logrotate 才落盘。这里加每小时 flush + 每分钟指标快照（绕过 journal），并用
+# softdog 兜用户态挂起（本机 DTB 无硬件看门狗节点）。panic=10 让内核 panic 自动重启。
+run "install -d -m 0755 /usr/local/bin /etc/systemd/journald.conf.d /etc/systemd/system.conf.d /etc/modules-load.d /etc/sysctl.d /var/lib/nokeyout/metrics"
+run "install -m 0755 '$HERE/nokeyout-metrics' /usr/local/bin/nokeyout-metrics"
+run "install -m 0644 '$HERE/conf/journald-90-nokeyout.conf' /etc/systemd/journald.conf.d/90-nokeyout.conf"
+run "install -m 0644 '$HERE/conf/system-90-nokeyout-watchdog.conf' /etc/systemd/system.conf.d/90-nokeyout-watchdog.conf"
+run "install -m 0644 '$HERE/conf/modules-softdog.conf' /etc/modules-load.d/nokeyout-watchdog.conf"
+run "install -m 0644 '$HERE/conf/sysctl-90-nokeyout.conf' /etc/sysctl.d/90-nokeyout.conf"
+run "install -m 0644 '$HERE/systemd/nokeyout-metrics.service' /etc/systemd/system/nokeyout-metrics.service"
+run "install -m 0644 '$HERE/systemd/nokeyout-metrics.timer' /etc/systemd/system/nokeyout-metrics.timer"
+run "install -m 0644 '$HERE/systemd/nokeyout-journal-flush.service' /etc/systemd/system/nokeyout-journal-flush.service"
+run "install -m 0644 '$HERE/systemd/nokeyout-journal-flush.timer' /etc/systemd/system/nokeyout-journal-flush.timer"
+run "systemctl daemon-reload"
+run "systemctl enable --now nokeyout-journal-flush.timer nokeyout-metrics.timer"
+# journald 限额重启才生效；restart 不丢已在 /run 的条目
+run "systemctl restart systemd-journald"
+# panic=10：本次运行期用 sysctl；下次开机用 armbianEnv.txt 的 extraargs（boot.cmd 拼接）
+run "sysctl -w kernel.panic=10 >/dev/null"
+if [ -f /boot/armbianEnv.txt ] && ! grep -q '^extraargs=.*panic=' /boot/armbianEnv.txt; then
+  if grep -q '^extraargs=' /boot/armbianEnv.txt; then
+    run "sed -i 's/^extraargs=.*/& panic=10/' /boot/armbianEnv.txt"
+  else
+    run "echo 'extraargs=panic=10' >> /boot/armbianEnv.txt"
+  fi
+  echo "  panic=10 已写入 armbianEnv.txt（下次开机进 cmdline）"
+fi
+# softdog：本机唯一的看门狗实现；daemon-reexec 后 systemd 接管并每 15s 喂狗
+run "modprobe softdog 2>/dev/null || true"
+run "systemctl daemon-reexec"
+echo "  观测: journal 每小时落盘；/var/lib/nokeyout/metrics/metrics.jsonl 每分钟一行"
 
 
 say "7/7 自检"

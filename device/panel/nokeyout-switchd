@@ -54,7 +54,9 @@ apply() { # $1 = locked|unlocked
       fi
       if systemctl is-active --quiet ssh 2>/dev/null; then
         log 'stopping ssh'
-        systemctl stop ssh 2>/dev/null || true
+        # --no-block：本单元 Before=ssh.service，从这里同步等 stop/start 的 job
+        # 会与 ssh 自己的启停互相等待（开机时 ExecStartPre 卡到 90s 超时）。
+        systemctl stop --no-block ssh 2>/dev/null || true
       fi
       # 兜底：按会话进程名清扫。监听进程的 cmdline 是
       # `sshd: /usr/sbin/sshd -D [listener]`，不会被下面两条模式命中；
@@ -65,13 +67,13 @@ apply() { # $1 = locked|unlocked
       pkill -KILL -f '^sshd-session:' 2>/dev/null || true
       pkill -KILL -f '^sshd: [a-z]' 2>/dev/null || true
       if systemctl is-active --quiet dropbear 2>/dev/null; then
-        systemctl stop dropbear 2>/dev/null || true
+        systemctl stop --no-block dropbear 2>/dev/null || true
       fi
       pkill -x dropbear 2>/dev/null || true
       ;;
     unlocked)
       if systemctl is-enabled --quiet ssh 2>/dev/null; then
-        systemctl start ssh 2>/dev/null || true
+        systemctl start --no-block ssh 2>/dev/null || true
       fi
       ;;
   esac

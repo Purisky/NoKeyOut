@@ -1,0 +1,10 @@
+[Unit]
+Description=NoKeyOut per-minute metrics timer
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+AccuracySec=5s
+# 开机后一直跑；不随机延迟，对齐每分钟便于事后比对
+[Install]
+WantedBy=timers.target

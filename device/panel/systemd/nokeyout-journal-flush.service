@@ -1,0 +1,11 @@
+[Unit]
+Description=Flush journald runtime log to persistent storage (SD)
+After=systemd-journald.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/journalctl --flush
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30
+TimeoutStopSec=10

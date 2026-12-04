@@ -29,13 +29,14 @@ D="$STAGE/nokeyout-$VER"; mkdir -p "$D/panel/web" "$D/gateway/luks" "$D/scripts"
 for f in device/panel/*.sh device/panel/*.ps1; do
   [ -e "$f" ] && cp "$f" "$D/panel/"
 done
-# 开关门控：两个无扩展名的 helper + systemd 单元 + 设备树上拉片段
-cp device/panel/nokeyout-switchd device/panel/nokeyout-gate-check "$D/panel/" || {
-  echo "  ❌ 包内缺门控 helper（nokeyout-switchd / nokeyout-gate-check）" >&2
+# 开关门控 + 指标采集：无扩展名的 helper + systemd 单元/定时器 + 设备树上拉片段
+cp device/panel/nokeyout-switchd device/panel/nokeyout-gate-check device/panel/nokeyout-metrics "$D/panel/" || {
+  echo "  ❌ 包内缺 helper（nokeyout-switchd / nokeyout-gate-check / nokeyout-metrics）" >&2
   exit 1
 }
-mkdir -p "$D/panel/systemd/ssh.service.d" "$D/panel/overlays"
-cp device/panel/systemd/*.service "$D/panel/systemd/"
+mkdir -p "$D/panel/systemd/ssh.service.d" "$D/panel/overlays" "$D/panel/conf"
+cp device/panel/systemd/*.service device/panel/systemd/*.timer "$D/panel/systemd/"
+cp device/panel/conf/* "$D/panel/conf/"
 cp device/panel/systemd/ssh.service.d/*.conf "$D/panel/systemd/ssh.service.d/"
 cp device/panel/overlays/nokeyout-gate.dts "$D/panel/overlays/"
 for f in device/panel/web/*; do
@@ -72,6 +73,8 @@ elif [ ! -x "$D/gateway/bin/magpie" ]; then
   }
 fi
 chmod 0755 "$D/gateway/bin/magpie"
+# 设备侧 nk-deploy 用这个文件把 magpie 跟到同版本（老更新器没有部署后升级步骤）
+printf '%s\n' "$MAGPIE_VER" > "$D/MAGPIE_VERSION"
 cp device/gateway/nokeyout-auth "$D/gateway/bin/" 2>/dev/null || \
   echo "  ⚠️ 包内无 gateway/bin/nokeyout-auth（发布前先跑 device/gateway/build-auth.sh）"
 cp device/panel-go/panel "$D/panel-go/" 2>/dev/null || {
@@ -85,7 +88,7 @@ cp device/update/nokeyout-update "$D/update/" 2>/dev/null || \
 cp device/scripts/verify-magpie.sh "$D/scripts/"
 # Windows 工作区可能把 .sh 写成 CRLF；tarball 里的 shell 必须是 LF，
 # 否则设备上 bash 会把 `pipefail\r` 当成无效选项（setup.sh 直接失败）。
-for f in "$D"/panel/*.sh "$D"/panel/nokeyout-switchd "$D"/panel/nokeyout-gate-check \
+for f in "$D"/panel/*.sh "$D"/panel/nokeyout-switchd "$D"/panel/nokeyout-gate-check "$D"/panel/nokeyout-metrics \
          "$D"/gateway/*.sh "$D"/gateway/nokeyout-upgrade \
          "$D"/gateway/nokeyout-magpie-cli "$D"/gateway/luks/*.sh "$D"/scripts/*.sh; do
   [ -f "$f" ] && sed -i 's/\r$//' "$f"
