@@ -253,3 +253,31 @@ func TestPreviewUsesHardwareRenderPath(t *testing.T) {
 		t.Fatal("候选布局与当前布局相同时，预览必须和真机逐字节一致")
 	}
 }
+
+// 老布局（没有 accounts_n）里同一窗口的两条账号 pick：各显示自己的账号，
+// 不能因为"单账号通配"而各自展开成全部账号（屏上条数必须与配置一致）。
+func TestPickRowsOldLayoutKeepsAccount(t *testing.T) {
+	all := []map[string]any{
+		{"provider": "opendesign", "window": "7 days", "account": "a@x", "accounts_n": 2, "account_idx": 1},
+		{"provider": "opendesign", "window": "7 days", "account": "b@x", "accounts_n": 2, "account_idx": 2},
+		{"provider": "opencode-go", "window": "7 days", "accounts_n": 1},
+	}
+	old := []quotaPick{
+		{Provider: "opendesign", Window: "7 days", Account: "a@x"},
+		{Provider: "opendesign", Window: "7 days", Account: "b@x"},
+		{Provider: "opencode-go", Window: "7 days"},
+	}
+	if got := pickRowsFor(all, old); len(got) != 3 {
+		t.Fatalf("老布局应显示 3 条（与配置一致），got %d: %v", len(got), got)
+	}
+	// 新编辑器保存时单账号 → 后来新增的账号也要展开
+	one := []quotaPick{{Provider: "opendesign", Window: "7 days", Account: "a@x", AccountsN: 1}}
+	if got := pickRowsFor(all, one); len(got) != 2 {
+		t.Fatalf("保存时单账号的 pick 应展开全部账号（2 条），got %d", len(got))
+	}
+	// 明确选账号（accounts_n>1）只显示该账号
+	two := []quotaPick{{Provider: "opendesign", Window: "7 days", Account: "a@x", AccountsN: 2}}
+	if got := pickRowsFor(all, two); len(got) != 1 || got[0]["account"] != "a@x" {
+		t.Fatalf("明确账号应只显示 1 条，got %v", got)
+	}
+}

@@ -154,9 +154,10 @@ type quotaPick struct {
 	// Account：magpie 的**账号**（同一供应商多账号时窗口名会完全一样）。
 	// 空 = 不限账号：展开该 (provider, window) 的**全部账号**。
 	// AccountsN：保存这条 pick 时该供应商的账号数（编辑器随选择一起提交）。
-	// 0/1 = 保存时只有一个账号（或老布局没有这个字段）：后来新增的账号
-	// 也必须上屏，Account 只是当时那唯一账号的标记，退化为通配。
 	// >1 = 用户当时明确选了这个账号，按账号精确匹配。
+	// 0/1 = 保存时只有一个账号（或老布局没有这个字段）：单条 pick 时 Account
+	// 只是当时那唯一账号的标记，退化为通配（后来新增的账号也上屏）；但同一
+	// (provider, window) 配了多条带账号的 pick 时，每条都按账号精确匹配。
 	Account   string `json:"account,omitempty"`
 	AccountsN int    `json:"accounts_n,omitempty"`
 }
@@ -172,14 +173,39 @@ type moduleCfg struct {
 	Peak         bool           // DeepSeek 峰价红色提醒（可选）
 }
 
+// pickKey：pick 的 (provider, window) 组键（空 window = 余额行）。
+func pickKey(provider, window string) string { return provider + "\x01" + window }
+
+// multiAccountPick：同一个 (provider, window) 下有多条带账号的 pick
+// （老布局的典型：一个账号一条）。这种配置必须逐条精确匹配；只有单条带账号的
+// pick 才把 Account 当成"保存时唯一账号"的标记，按窗口展开全部账号。
+func multiAccountPick(picks []quotaPick) map[string]bool {
+	n := make(map[string]int, len(picks))
+	for _, p := range picks {
+		if p.Account != "" {
+			n[pickKey(p.Provider, p.Window)]++
+		}
+	}
+	multi := make(map[string]bool, len(n))
+	for k, c := range n {
+		if c > 1 {
+			multi[k] = true
+		}
+	}
+	return multi
+}
+
 // pickAccountOK：这条 pick 是否接受该行。
-// 只有"保存时已经有多账号、且用户明确选了账号"才按账号过滤；否则按窗口展开
-// 该窗口的全部账号——供应商新增账号后，老配置也能把新账号的额度显示出来。
-func pickAccountOK(m map[string]any, p quotaPick) bool {
-	if p.Account == "" || p.AccountsN <= 1 {
+// 明确选了账号（accounts_n>1，或同窗口配了多条账号 pick）→ 精确匹配；
+// 单条账号 pick → 通配（保存时只有一个账号，后来新增的账号也要上屏）。
+func pickAccountOK(m map[string]any, p quotaPick, multi bool) bool {
+	if p.Account == "" {
 		return true
 	}
-	return snapS(m, "account") == p.Account
+	if p.AccountsN > 1 || multi {
+		return snapS(m, "account") == p.Account
+	}
+	return true
 }
 
 // pickRows：按"配额自定义"列表挑行，顺序即屏上顺序；列表为空 = 自动（原样返回）。
@@ -192,6 +218,7 @@ func pickRowsFor(all []map[string]any, picks []quotaPick) []map[string]any {
 	if len(picks) == 0 {
 		return all
 	}
+	multi := multiAccountPick(picks)
 	out := make([]map[string]any, 0, len(picks))
 	for _, p := range picks {
 		matched := false
@@ -199,7 +226,7 @@ func pickRowsFor(all []map[string]any, picks []quotaPick) []map[string]any {
 			if snapS(m, "provider") != p.Provider || snapS(m, "window") != p.Window {
 				continue
 			}
-			if !pickAccountOK(m, p) {
+			if !pickAccountOK(m, p, multi[pickKey(p.Provider, p.Window)]) {
 				continue
 			}
 			out = append(out, m)
@@ -213,7 +240,7 @@ func pickRowsFor(all []map[string]any, picks []quotaPick) []map[string]any {
 			if snapS(m, "provider") != p.Provider || snapS(m, "err") == "" {
 				continue
 			}
-			if !pickAccountOK(m, p) {
+			if !pickAccountOK(m, p, multi[pickKey(p.Provider, p.Window)]) {
 				continue
 			}
 			row := map[string]any{
@@ -238,13 +265,14 @@ func pickRows(all []map[string]any, picks []quotaPick) []map[string]any {
 	if len(picks) == 0 {
 		return all
 	}
+	multi := multiAccountPick(picks)
 	out := make([]map[string]any, 0, len(picks))
 	for _, p := range picks {
 		for _, m := range all {
 			if snapS(m, "provider") != p.Provider || snapS(m, "window") != p.Window {
 				continue
 			}
-			if !pickAccountOK(m, p) {
+			if !pickAccountOK(m, p, multi[pickKey(p.Provider, p.Window)]) {
 				continue
 			}
 			out = append(out, m)
