@@ -60,7 +60,17 @@ if [ "$NOPULL" = 1 ]; then
 elif [ "$DRY" = 1 ] && [ "$NEW_IMG" = "$OLD_IMG" ]; then
   echo "  --dry-run 且版本相同：仅验证流程参数，最后一步仍会重建容器（同镜像）"
 else
-  docker pull "$NEW_IMG" | tail -1
+  # 与二进制升级同一套策略：硬超时 + ghcr 失败换 nju 镜像并重打 tag。
+  # 只拉 ghcr 的旧逻辑在受限网络里会一直挂着，NoKeyOut 更新完网关仍是旧版。
+  TMO=""
+  command -v timeout >/dev/null 2>&1 && TMO="timeout ${NOKEYOUT_MAGPIE_PULL_TIMEOUT:-1200}"
+  if ! $TMO docker pull "$NEW_IMG" >/dev/null 2>&1; then
+    MIRROR="ghcr.nju.edu.cn/yetone/magpie:$NEWVER"
+    echo "  ghcr 不可用/超时，换 $MIRROR"
+    $TMO docker pull "$MIRROR" >/dev/null 2>&1 || { echo "  ❌ 拉取失败（ghcr 与 nju 都不可用）"; exit 1; }
+    docker tag "$MIRROR" "$NEW_IMG"
+  fi
+  echo "  ✅ $NEW_IMG 已就绪"
 fi
 
 say "3/6 重建容器"

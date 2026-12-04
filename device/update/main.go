@@ -1012,6 +1012,14 @@ func (d *downloadProgress) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// deployEnv marks nk-deploy as called by an updater that upgrades magpie
+// itself after the deploy. The wrapper skips its own magpie sync then, so a
+// 96 MB gateway pull is not attempted twice; an updater too old to set this
+// leaves the wrapper to do it.
+func deployEnv() []string {
+	return append(os.Environ(), "NK_MAGPIE_HANDLED=1")
+}
+
 func newUnit() string {
 	return fmt.Sprintf("nokeyout-update-%s-%d", time.Now().Format("20060102150405"), os.Getpid())
 }
@@ -1021,7 +1029,7 @@ func startUnit(cfg config, unit, command string, args ...string) error {
 		"--unit=" + unit,
 		"--collect",
 		"--property=Type=oneshot",
-		"--property=TimeoutStartSec=1800",
+		"--property=TimeoutStartSec=3600",
 		"--description=NoKeyOut self-update",
 		"--setenv=NOKEYOUT_SCREEN=" + os.Getenv("NOKEYOUT_SCREEN"),
 		"--setenv=NOKEYOUT_UPDATE_DIR=" + cfg.updateDir,
@@ -1070,6 +1078,7 @@ func cmdRunDeploy(cfg config, args []string) int {
 	cmd := exec.Command(cfg.upgrade, "nk-deploy", tarPath)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	cmd.Env = deployEnv()
 	err := cmd.Run()
 	st := updateState{State: "success", Version: version, Unit: unit, Total: prev.Total,
 		Downloaded: prev.Downloaded, Percent: 100, Started: started,
@@ -1207,6 +1216,7 @@ func cmdInstall(cfg config, args []string, foreground bool) int {
 		cmd := exec.Command(cfg.upgrade, "nk-deploy", tarPath)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
+		cmd.Env = deployEnv()
 		if err := cmd.Run(); err != nil {
 			writeState(cfg, updateState{State: "failed", Version: m.Version, Total: total,
 				Downloaded: total, Percent: 100, Started: started, Finished: time.Now().Format(time.RFC3339), Error: err.Error()})

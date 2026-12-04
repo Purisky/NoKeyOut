@@ -1449,6 +1449,7 @@ function nkuRender(j) {
     bits.push(NK.t('状态') + ' ' + phase + (st.version ? ' ' + st.version : ''));
   }
   if (st.error) bits.push(NK.t('错误') + ' ' + st.error);
+  if (st.magpie) bits.push('magpie ' + st.magpie);
   $('#nkuState').textContent = bits.join(' · ') || '—';
 
   const total = Number(st.total) || 0;
@@ -1494,8 +1495,11 @@ async function nkuCall(path) {
   if (!nkuTimer) nkuTimer = setInterval(nkuStatus, 2000);
   try {
     const j = await apiJSON(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-    if (j.latest) $('#nkuMsg').textContent = NK.t('最新') + ' ' + j.latest + (j.current ? ' · ' + NK.t('当前') + ' ' + j.current : '');
-    else $('#nkuMsg').textContent = j.out || NK.t('已提交');
+    const msg = [];
+    if (j.latest) msg.push(NK.t('最新') + ' ' + j.latest + (j.current ? ' · ' + NK.t('当前') + ' ' + j.current : ''));
+    if (j.notes) msg.push(j.notes);
+    if (j.out) msg.push(j.out);
+    $('#nkuMsg').textContent = msg.join(' · ') || NK.t('已提交');
   } catch (e) {
     $('#nkuMsg').textContent = NK.t('失败') + '：' + e.message;
   } finally {
@@ -1911,6 +1915,14 @@ function screenUpdate() {
 
 const scrPeriodLabel = p => ({ today: '近24小时用量', '7d': '近7日用量', '30d': '近30日用量' }[p] || p);
 const scrQKey = c => c.provider + '\u0001' + (c.account || '') + '\u0001' + c.window;
+// 存盘用的 pick：把选择时的账号数一起带上。0/缺省 = 老布局或单账号 →
+// 服务端按窗口展开全部账号；>1 = 用户在多账号时明确选了账号，按账号精确显示。
+const scrPickOf = c => {
+  const q = { provider: c.provider, window: c.window };
+  if (c.account) q.account = c.account;
+  if (Number(c.accounts_n) > 0) q.accounts_n = Number(c.accounts_n);
+  return q;
+};
 
 function scrUsageRender() {
   const sel = $('#scrusage');
@@ -1956,9 +1968,9 @@ function scrQuotaList() {
   box.querySelectorAll('.scrqrow').forEach(row => {
     const i = +row.dataset.i;
     row.querySelector('.scrqsel').onchange = e => {
-      const parts = e.target.value.split('\u0001');
-      SCR.quotas[i] = { provider: parts[0], account: parts[1] || '', window: parts[2] };
-      if (!SCR.quotas[i].account) delete SCR.quotas[i].account;
+      const c = (SCR.choices || []).find(x => scrQKey(x) === e.target.value);
+      if (!c) return;
+      SCR.quotas[i] = scrPickOf(c);
       scrQuotaList();
       scrPrev();
     };
@@ -1992,8 +2004,7 @@ $('#scrqadd').onclick = async () => {
   const used = new Set((SCR.quotas || []).map(scrQKey));
   const c = choices.find(x => !used.has(scrQKey(x))) || choices[choices.length - 1];
   $('#scrqmsg').textContent = '';
-  SCR.quotas.push(c.account ? { provider: c.provider, account: c.account, window: c.window }
-                                : { provider: c.provider, window: c.window });
+  SCR.quotas.push(scrPickOf(c));
   scrQuotaList();
   scrPrev();
 };

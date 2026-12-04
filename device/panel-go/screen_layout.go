@@ -152,8 +152,13 @@ type quotaPick struct {
 	Provider string `json:"provider"`
 	Window   string `json:"window"`
 	// Account：magpie 的**账号**（同一供应商多账号时窗口名会完全一样）。
-	// 空 = 不限账号：匹配到的第一行（兼容老配置与单账号供应商）。
-	Account string `json:"account,omitempty"`
+	// 空 = 不限账号：展开该 (provider, window) 的**全部账号**。
+	// AccountsN：保存这条 pick 时该供应商的账号数（编辑器随选择一起提交）。
+	// 0/1 = 保存时只有一个账号（或老布局没有这个字段）：后来新增的账号
+	// 也必须上屏，Account 只是当时那唯一账号的标记，退化为通配。
+	// >1 = 用户当时明确选了这个账号，按账号精确匹配。
+	Account   string `json:"account,omitempty"`
+	AccountsN int    `json:"accounts_n,omitempty"`
 }
 
 // moduleCfg：随 layoutDoc 一起下发给每个模块渲染器的配置。
@@ -167,8 +172,19 @@ type moduleCfg struct {
 	Peak         bool           // DeepSeek 峰价红色提醒（可选）
 }
 
+// pickAccountOK：这条 pick 是否接受该行。
+// 只有"保存时已经有多账号、且用户明确选了账号"才按账号过滤；否则按窗口展开
+// 该窗口的全部账号——供应商新增账号后，老配置也能把新账号的额度显示出来。
+func pickAccountOK(m map[string]any, p quotaPick) bool {
+	if p.Account == "" || p.AccountsN <= 1 {
+		return true
+	}
+	return snapS(m, "account") == p.Account
+}
+
 // pickRows：按"配额自定义"列表挑行，顺序即屏上顺序；列表为空 = 自动（原样返回）。
 // 找不到的条目直接跳过——供应商下线/窗口消失时不留空行。
+//
 // pickRowsFor：按配置组装行，**并保证配置过的行不消失**。
 // 若 picks 点名的窗口现在取不到（上游 401/超时 → windows 空、只带 error），
 // 就用该供应商的错误行补位：窗口名沿用 pick 里的名字，错误写在条里。
@@ -183,12 +199,11 @@ func pickRowsFor(all []map[string]any, picks []quotaPick) []map[string]any {
 			if snapS(m, "provider") != p.Provider || snapS(m, "window") != p.Window {
 				continue
 			}
-			if p.Account != "" && snapS(m, "account") != p.Account {
+			if !pickAccountOK(m, p) {
 				continue
 			}
 			out = append(out, m)
 			matched = true
-			break
 		}
 		if matched {
 			continue
@@ -198,16 +213,22 @@ func pickRowsFor(all []map[string]any, picks []quotaPick) []map[string]any {
 			if snapS(m, "provider") != p.Provider || snapS(m, "err") == "" {
 				continue
 			}
-			if p.Account != "" && snapS(m, "account") != p.Account {
+			if !pickAccountOK(m, p) {
 				continue
 			}
 			row := map[string]any{
-				"provider": p.Provider, "account": p.Account, "window": p.Window,
+				"provider": p.Provider, "account": snapS(m, "account"), "window": p.Window,
 				"name": snapS(m, "name"), "kind": snapS(m, "kind"), "mode": "period",
 				"has_val": false, "err": snapS(m, "err"),
 			}
+			// 账号号沿用错误行：多账号时补位行也要能显示账号/#序号。
+			if v, ok := m["accounts_n"]; ok {
+				row["accounts_n"] = v
+			}
+			if v, ok := m["account_idx"]; ok {
+				row["account_idx"] = v
+			}
 			out = append(out, row)
-			break
 		}
 	}
 	return out
@@ -223,12 +244,10 @@ func pickRows(all []map[string]any, picks []quotaPick) []map[string]any {
 			if snapS(m, "provider") != p.Provider || snapS(m, "window") != p.Window {
 				continue
 			}
-			// Account 空 = 不限（取第一行）；非空 = 必须同一个账号
-			if p.Account != "" && snapS(m, "account") != p.Account {
+			if !pickAccountOK(m, p) {
 				continue
 			}
 			out = append(out, m)
-			break
 		}
 	}
 	return out

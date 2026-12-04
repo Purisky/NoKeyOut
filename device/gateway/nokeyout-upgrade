@@ -16,11 +16,17 @@
 set -euo pipefail
 
 UPD="${UPDATE_SCRIPT:-/usr/local/lib/nokeyout/update-magpie.sh}"
+BINUPD="${NOKEYOUT_BIN_UPD:-/usr/local/lib/nokeyout/update-magpie-binary.sh}"
 BKDIR=/var/backups/nokeyout
 GOODFILE=/var/lib/nokeyout/last-good-version
+MAGPIE_TARGET_FILE=/var/lib/nokeyout/magpie-target
 CFG="${NOKEYOUT_CONFIG_DIR:-/home/nokeyout/magpie-config}"
 SECRETS=/var/lib/nokeyout/secrets
 CTR=magpie
+REG="${REG:-ghcr.io/yetone/magpie}"
+# nk-deploy 续跑时本进程可能还是 /tmp 副本；magpie 升级一律走设备上的新 wrapper。
+SELF="${NOKEYOUT_UPGRADE_SELF:-/usr/local/bin/nokeyout-upgrade}"
+[ -x "$SELF" ] || SELF="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
 
 say() { printf '\n== %s ==\n' "$*"; }
 wait_health() { # 轮询等待面板起来（重启有窗口，单次 curl 会误判）
@@ -30,6 +36,72 @@ wait_health() { # 轮询等待面板起来（重启有窗口，单次 curl 会�
     sleep 2
   done
   return 1
+}
+
+# magpie_ctr：正在运行的 magpie 容器名。老部署叫 magpie；compose 默认名是
+# <项目>-magpie-1，按镜像回退匹配，不再要求容器名恰好等于 magpie。
+magpie_ctr() {
+  local n
+  n=$(docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CTR" && printf '%s' "$CTR" || true)
+  if [ -z "$n" ]; then
+    n=$(docker ps --format '{{.Names}}\t{{.Image}}' 2>/dev/null | \
+        awk -F'\t' '$2 ~ /yetone\/magpie/ {print $1; exit}' || true)
+  fi
+  [ -n "$n" ] || return 1
+  printf '%s' "$n"
+}
+
+# magpie_current：正在跑的 magpie 版本。按实际运行模式问（二进制模式的
+# /usr/local/bin/magpie 可能是切换前的旧软链，不能先用它），最后才看锁版文件。
+magpie_current() {
+  local v ctr
+  if systemctl is-active --quiet nokeyout-magpie-binary 2>/dev/null; then
+    v=$(/usr/local/bin/magpie --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+    [ -n "$v" ] && { printf '%s' "$v"; return 0; }
+  elif ctr=$(magpie_ctr 2>/dev/null); then
+    v=$(docker exec "$ctr" magpie --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+    [ -n "$v" ] && { printf '%s' "$v"; return 0; }
+  fi
+  v=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' "$GOODFILE" 2>/dev/null | head -1 || true)
+  [ -n "$v" ] && { printf '%s' "$v"; return 0; }
+  return 1
+}
+
+# ver_lt：$1 < $2 ?（逐段数值比较，缺段按 0；兼容 v 前缀）
+ver_lt() {
+  awk -v a="${1#v}" -v b="${2#v}" 'BEGIN{
+    na=split(a,x,"."); nb=split(b,y,".");
+    for(i=1;i<=3;i++){ xi=(i<=na?x[i]:0)+0; yi=(i<=nb?y[i]:0)+0;
+      if(xi<yi) exit 0; if(xi>yi) exit 1 }
+    exit 1
+  }'
+}
+
+# magpie_sync：把网关拉到 NoKeyOut 发布包锁定的版本。由 nk-deploy 在 NoKeyOut
+# 冒烟通过后调用：≤0.4.28 的更新器没有这一步，新包的 wrapper 在这里补上；
+# 新更新器自己会做（NK_MAGPIE_HANDLED=1），跳过以免拉两次。
+magpie_sync() {
+  local want="${1:-}" cur
+  [ -n "$want" ] || want=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' "$MAGPIE_TARGET_FILE" 2>/dev/null | head -1 || true)
+  [ -n "$want" ] || return 0
+  if [ "${NK_MAGPIE_HANDLED:-0}" = 1 ]; then
+    echo "  magpie → $want 由更新器随后处理"
+    return 0
+  fi
+  if cur=$(magpie_current); then
+    if ! ver_lt "$cur" "$want"; then
+      echo "  magpie 已是 $cur（目标 $want），跳过"
+      return 0
+    fi
+  else
+    cur="未知"
+  fi
+  echo "  升级 magpie $cur → $want"
+  if bash "$SELF" upgrade "$want"; then
+    return 0
+  fi
+  echo "  ⚠️ magpie 升级失败（NoKeyOut 已部署；网关仍为 $cur，可在面板重试）"
+  return 0
 }
 nk_deploy_finish() {  # $1=回滚点 $2=版本
   printf '%s\n' "$2" > /var/lib/nokeyout/VERSION
@@ -45,12 +117,14 @@ nk_deploy_finish() {  # $1=回滚点 $2=版本
     # 注意：loopback(127.0.0.1) 免鉴权恒 200，LAN 才 401；这里只要求「有响应」
     C=$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:3425/v1/models)
     { [ "$C" = 401 ] || [ "$C" = 200 ]; } || { echo "  ❌ 网关 healthcheck 失败（二进制模式，3425 返回 $C）"; OK=0; }
-  elif docker ps --format '{{.Names}}' 2>/dev/null | grep -qx magpie; then
-    docker exec magpie magpie healthcheck >/dev/null 2>&1 || { echo "  ❌ 网关 healthcheck 失败"; OK=0; }
+  elif C_MP=$(magpie_ctr); then
+    docker exec "$C_MP" magpie healthcheck >/dev/null 2>&1 || { echo "  ❌ 网关 healthcheck 失败"; OK=0; }
   else
     echo "  ⚠️ magpie 不在运行（两种模式都没检测到），跳过网关检查"
   fi
   if [ "$OK" != 1 ]; then bash "$0" nk-rollback "$1"; die "冒烟失败，已回滚"; fi
+  # 网关跟着本轮发布的锁版走：≤0.4.28 的更新器只换 NoKeyOut、不做这一步。
+  magpie_sync "${NK_MAGPIE_VER:-}"
   say "5/6 记录回滚点"
   echo "$1" > /var/lib/nokeyout/last-good-nk
   say "6/6 完成 ✅ NoKeyOut → $2（$1 为回滚点）"
@@ -110,17 +184,15 @@ case "$1" in
     [ $# -eq 2 ] || die "用法: upgrade <x.y.z>"
     [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "版本号格式: x.y.z"
     if systemctl is-active --quiet nokeyout-magpie-binary 2>/dev/null; then
-      BINUPD="${NOKEYOUT_BIN_UPD:-/usr/local/lib/nokeyout/update-magpie-binary.sh}"
       [ -x "$BINUPD" ] || die "缺二进制升级脚本 $BINUPD"
       bash "$BINUPD" "$2" || die "升级失败（已自动回滚）"
-      V=$(/usr/local/bin/magpie --version 2>/dev/null | awk '{print $2}')
-    elif docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CTR"; then
+    elif MPCTR=$(magpie_ctr); then
       [ -x "$UPD" ] || die "缺升级脚本 $UPD"
-      bash "$UPD" "$2" || die "升级失败（已自动回滚）"
-      V=$(docker exec "$CTR" magpie --version 2>/dev/null | awk '{print $2}')
+      CTR="$MPCTR" bash "$UPD" "$2" || die "升级失败（已自动回滚）"
     else
       die "magpie 既不在二进制模式也不在容器模式"
     fi
+    V=$(magpie_current || true)
     [ -n "$V" ] && printf '%s\n' "$V" > "$GOODFILE"
     echo "upgraded to $V" ;;
   rollback)
@@ -135,7 +207,7 @@ case "$1" in
     # 独立 transient unit：不在 nokeyout-panel.service 的 cgroup 里，
     # 部署脚本重启面板时不会把更新进程一起杀掉。
     systemd-run --unit="$UNIT" --collect --property=Type=oneshot \
-      --property=TimeoutStartSec=1800 --description="NoKeyOut self-update" \
+      --property=TimeoutStartSec=3600 --description="NoKeyOut self-update" \
       --setenv=NOKEYOUT_SCREEN="${NOKEYOUT_SCREEN:-}" \
       /usr/local/bin/nokeyout-upgrade nk-deploy "$F"
     printf '%s\n' "$UNIT"
@@ -162,10 +234,25 @@ case "$1" in
     NEW="$STAGE/$(ls "$STAGE" | head -1)"
     [ -f "$NEW/VERSION" ] || die "发布物缺 VERSION"
     NV=$(cat "$NEW/VERSION")
-    say "2/6 部署 NoKeyOut $NV"
+    # 本发布包锁定的 magpie 版本：优先包内 MAGPIE_VERSION，其次包内随附的
+    # 同版本二进制；老更新器不传这个参数，靠这里的文件让续跑的新 wrapper 补升级。
+    if [ -z "${NK_MAGPIE_VER:-}" ]; then
+      MV=""
+      if [ -s "$NEW/MAGPIE_VERSION" ]; then
+        MV=$(grep -oE '[0-9]+\.[0-9]+\.[0-9]+' "$NEW/MAGPIE_VERSION" | head -1 || true)
+      fi
+      if [ -z "$MV" ] && [ -x "$NEW/gateway/bin/magpie" ]; then
+        MV=$("$NEW/gateway/bin/magpie" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+      fi
+      [ -n "$MV" ] && export NK_MAGPIE_VER="$MV"
+    fi
+    say "2/6 部署 NoKeyOut $NV${NK_MAGPIE_VER:+（magpie → $NK_MAGPIE_VER）}"
     # 设备侧已是 Go-only：panel-go/panel 由发布物里的 setup.sh 安装（从
     # $NEW/../panel-go 取二进制）；这里只覆盖页面。
     install -m 0644 "$NEW/panel/web/"*.html /var/lib/nokeyout/app/web/
+    # 上一轮的目标版本不能沿用：setup.sh 会用本包的版本重写；包里没有
+    # magpie 信息时保持为空，nk_deploy_finish 就不会误升到旧目标。
+    rm -f "$MAGPIE_TARGET_FILE"
     # 用发布物里的 setup.sh 做幂等安装（helper/单元/密钥/证书/Go 二进制都走它）
     # NOKEYOUT_SCREEN 透传：首装时开了屏（opt-in），自升级不能把屏的安装挤掉
     NOKEYOUT_SCREEN="${NOKEYOUT_SCREEN:-}" bash "$NEW/panel/setup.sh" >/tmp/nk-setup.log 2>&1 || {
@@ -176,6 +263,7 @@ case "$1" in
        ! cmp -s /usr/local/bin/nokeyout-upgrade "$(readlink -f "$0")"; then
       say "  wrapper 已更新 → 用新版本续跑部署"
       NOKEYOUT_STAGE2=1 NK_BKP="$BKP" NK_NEW="$NEW" NK_NV="$NV" NK_SRC="$SRC" \
+        NK_MAGPIE_VER="${NK_MAGPIE_VER:-}" \
         exec /usr/local/bin/nokeyout-upgrade nk-deploy-continue
     fi
     nk_deploy_finish "$BKP" "$NV" ;;

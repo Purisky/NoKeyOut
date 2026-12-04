@@ -22,9 +22,12 @@ BN=$(basename "$UNITBIN")
 PREFIX=$(echo "${BN#magpie-}" | sed "s/$CUR\$//")   # "v" 或 ""
 NEWBIN="$(dirname "$UNITBIN")/magpie-${PREFIX}${NEWVER}"
 CURBIN="$UNITBIN"
-# LAN IP：冒烟验 401 必须走 LAN（loopback 127.0.0.1 免鉴权，恒 200）
-LANIP=$(sed -n 's/.*MAGPIE_PUBLIC_URL=http:\/\/\([0-9.]*\).*/\1/p' "$UNIT")
-[ -n "$LANIP" ] || LANIP=$(hostname -I 2>/dev/null | awk '{print $1}')
+# LAN IP：冒烟验 401 必须走 LAN（loopback 127.0.0.1 免鉴权，恒 200）。
+# 先取当前地址：Unit 里的 MAGPIE_PUBLIC_URL 是安装时的 IP，换过网络就过期，
+# 拿它冒烟会让每次升级都“失败回滚”。
+LANIP="${NOKEYOUT_DEVICE_IP:-}"
+[ -n "$LANIP" ] || LANIP=$(hostname -I 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9.]+$/) {print $i; exit}}')
+[ -n "$LANIP" ] || LANIP=$(sed -n 's/.*MAGPIE_PUBLIC_URL=http:\/\/\([0-9.]*\).*/\1/p' "$UNIT")
 [ -n "$LANIP" ] || LANIP=127.0.0.1
 
 say "1/5 获取 $ARCH $NEWVER（镜像提取）"
@@ -42,13 +45,23 @@ else
     # 首选：静态 OCI 直取器（Buildroot 目标同可用）
     # 国内直连 ghcr.io 常常连上却不给数据、一挂就是几十分钟；每次都加硬超时，
     # 超时/失败立刻换 nju 镜像（这条路径由面板或更新器拉起，没人看得见它卡住）。
+    # 96 MB 的二进制：每个源至少给 1200s（旧值 300s 要求 ≥320 KB/s，慢链路必挂），
+    # 失败重试一次再换 nju；不再让 NoKeyOut 更新成功而网关停在旧版。
     TMO=""
-    command -v timeout >/dev/null 2>&1 && TMO="timeout 300"
+    TMO_SECS="${NOKEYOUT_MAGPIE_PULL_TIMEOUT:-1200}"
+    command -v timeout >/dev/null 2>&1 && TMO="timeout $TMO_SECS"
+    pull_try() {
+      local i
+      for i in 1 2; do
+        $TMO "$PULLER" "$1" -o "/tmp/magpie-$NEWVER" && return 0
+        rm -f "/tmp/magpie-$NEWVER"
+      done
+      return 1
+    }
     echo "  magpie-pull $IMG"
-    if ! $TMO "$PULLER" "$IMG" -o "/tmp/magpie-$NEWVER"; then
-      rm -f "/tmp/magpie-$NEWVER"
+    if ! pull_try "$IMG"; then
       echo "  ghcr 不可用/超时，换 ghcr.nju.edu.cn"
-      $TMO "$PULLER" "ghcr.nju.edu.cn/yetone/magpie:$NEWVER" -o "/tmp/magpie-$NEWVER" || \
+      pull_try "ghcr.nju.edu.cn/yetone/magpie:$NEWVER" || \
         die "OCI 直取失败（ghcr 与 nju 都不可用；可先把二进制预置到 /tmp/magpie-$NEWVER）"
     fi
   else
@@ -56,7 +69,7 @@ else
     systemctl is-active --quiet docker 2>/dev/null || systemctl start docker
     echo "  docker pull $IMG"
     TMO=""
-    command -v timeout >/dev/null 2>&1 && TMO="timeout 600"
+    command -v timeout >/dev/null 2>&1 && TMO="timeout ${NOKEYOUT_MAGPIE_PULL_TIMEOUT:-1200}"
     $TMO docker pull --quiet "$IMG" >/dev/null 2>&1 || \
       $TMO docker pull --quiet "ghcr.nju.edu.cn/yetone/magpie:$NEWVER" >/dev/null 2>&1 || \
       die "拉取镜像失败（ghcr denied 时用 ghcr.nju.edu.cn；或先 docker pull 好再跑）"

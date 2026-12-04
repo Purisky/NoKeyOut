@@ -254,15 +254,34 @@ func TestMultiAccountPoolsAreDistinct(t *testing.T) {
 	if snapS(all[0], "account") == snapS(all[1], "account") {
 		t.Fatal("两条行应带不同 account")
 	}
-	// 明确账号 → 精确选中
-	got := pickRows(all, []quotaPick{{Provider: "codex", Window: "Week", Account: "personal@example.com"}})
+	// 明确账号 → 精确选中（保存时该供应商已有 2 个账号）
+	got := pickRows(all, []quotaPick{{Provider: "codex", Window: "Week",
+		Account: "personal@example.com", AccountsN: 2}})
 	if len(got) != 1 || snapS(got[0], "account") != "personal@example.com" {
 		t.Fatalf("按账号选择失败：%v", got)
 	}
-	// 空账号 → 不限（第一行），保持老配置可用
+	// 老布局：保存时只有一个账号（没有 accounts_n 字段），账号只是当时那唯一一个 →
+	// 新加的账号也必须上屏，不能继续钉死第一个。
+	got = pickRows(all, []quotaPick{{Provider: "codex", Window: "Week", Account: "work@example.com"}})
+	if len(got) != 2 || snapS(got[1], "account") != "personal@example.com" {
+		t.Fatalf("老布局的单账号 pick 应展开全部账号：%v", got)
+	}
+	// 空账号 → 不限账号：该窗口的每个账号各一行（老配置不写账号，
+	// 供应商后来加账号时也不能只显示第一个）。
 	got = pickRows(all, []quotaPick{{Provider: "codex", Window: "Week"}})
-	if len(got) != 1 || snapS(got[0], "account") != "work@example.com" {
-		t.Fatalf("空账号应取第一行：%v", got)
+	if len(got) != 2 || snapS(got[0], "account") != "work@example.com" ||
+		snapS(got[1], "account") != "personal@example.com" {
+		t.Fatalf("空账号应展开全部账号：%v", got)
+	}
+	// 生产路径（pickRowsFor）同样展开，老布局文件不用改就能看到新账号。
+	got = pickRowsFor(all, []quotaPick{{Provider: "codex", Window: "Week"}})
+	if len(got) != 2 {
+		t.Fatalf("pickRowsFor 应展开 2 个账号，got %d: %v", len(got), got)
+	}
+	// 老布局里带 account、但没有 accounts_n（保存时还只有一个账号）→ 同样展开。
+	got = pickRowsFor(all, []quotaPick{{Provider: "codex", Window: "Week", Account: "work@example.com"}})
+	if len(got) != 2 {
+		t.Fatalf("pickRowsFor 应把老单账号 pick 展开为 2 行，got %d: %v", len(got), got)
 	}
 	// 编辑器下拉：标签必须带账号，否则两个选项一模一样
 	list := quotaChoices(map[string]any{"pools": []any{all[0], all[1]}})

@@ -669,6 +669,26 @@ func TestQuotaErrorRowKeepsRow(t *testing.T) {
 	}
 }
 
+// 多账号错误补位：老配置没写账号时，每个账号的错误行都要保留（不能只补第一行）。
+func TestQuotaErrorFallbackAllAccounts(t *testing.T) {
+	all := poolsToAny([]Pool{
+		{Provider: "opendesign", Name: "Open Design", Kind: "subscription", Account: "a@example.com", Err: "401"},
+		{Provider: "opendesign", Name: "Open Design", Kind: "subscription", Account: "b@example.com", Err: "401"},
+	})
+	rows := pickRowsFor(singleRows(map[string]any{"pools": all}), []quotaPick{{Provider: "opendesign", Window: "7 days"}})
+	if len(rows) != 2 {
+		t.Fatalf("应补位 2 个账号的错误行，got %d: %v", len(rows), rows)
+	}
+	if snapS(rows[0], "account") != "a@example.com" || snapS(rows[1], "account") != "b@example.com" {
+		t.Fatalf("补位行应带各自账号：%v", rows)
+	}
+	for _, m := range rows {
+		if snapS(m, "err") == "" {
+			t.Fatalf("补位行缺 err：%v", m)
+		}
+	}
+}
+
 // 屏上错误文案：优先 "状态码 + 本地化短因由"，认不出才截断原话。
 func TestShortErr(t *testing.T) {
 	tx := newTxt("zh")

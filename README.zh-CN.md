@@ -125,7 +125,7 @@ nokeyout-update rollback
 
 烧录时写入的发行包是初始基线；首次启动只安装这个版本，不会联网拉取或自动升级。
 
-`install` 先部署 NoKeyOut，再把 magpie 升到签名 manifest 里锁定的版本（`"magpie"` 字段），走的是与「系统」页相同的拉取/切换/冒烟/回滚流程。NoKeyOut 已最新但 magpie 落后的设备，`install` 只升 magpie。
+`install` 先部署 NoKeyOut，再把 magpie 升到签名 manifest 里锁定的版本（`"magpie"` 字段），走的是与「系统」页相同的拉取/切换/冒烟/回滚流程。NoKeyOut 已最新但 magpie 落后的设备，`install` 只升 magpie。`nokeyout-upgrade nk-deploy`（含 SSH 手工部署）也在部署后按包内 `MAGPIE_VERSION` 升网关；从没有这一步的旧更新器（≤0.4.28）升级同样一次到位。
 
 发布物下载支持断点续传与多源重试；代理和备用镜像写在 `/etc/nokeyout/update.env`（模板见 `device/update/update.env.sample`）——面板是经 `sudo` 调用更新器的，环境变量会被清掉。
 
