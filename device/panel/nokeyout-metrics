@@ -122,8 +122,10 @@ svc=${svc#,}
 prevproc=$STATE/proc
 newproc=$STATE/proc.new
 : > "$newproc"
-# 一次 awk 解析全部 /proc/<pid>/stat，避免每进程 4~5 个 fork（129 进程≈4s CPU）
-procs=$(awk -v newfile="$newproc" -v prevfile="$prevproc" -v hz="$hz" -v dt="$dt" -v first="$first" '
+# 一次 awk 解析全部 /proc/<pid>/stat，避免每进程 4~5 个 fork（129 进程≈4s CPU）。
+# 必须先 cat 再管道：直接把 /proc/<pid>/stat 列表交给 awk 时，任何进程在 glob
+# 之后退出都会让 awk 打不开文件而整体退出，procs 变空（实测约 16% 的分钟）。
+procs=$(cat /proc/[0-9]*/stat 2>/dev/null | awk -v newfile="$newproc" -v prevfile="$prevproc" -v hz="$hz" -v dt="$dt" -v first="$first" '
 BEGIN {
   while ((getline ln < prevfile) > 0) {
     split(ln, a, " ")
@@ -157,7 +159,7 @@ BEGIN {
   sep = ","
 }
 END { printf "%s", out }
-' /proc/[0-9]*/stat 2>/dev/null)
+' 2>/dev/null)
 mv -f "$newproc" "$prevproc"
 
 sw=$(cat /var/lib/nokeyout/switch-state 2>/dev/null || echo unknown)
