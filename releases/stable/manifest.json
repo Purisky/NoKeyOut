@@ -1,16 +1,16 @@
 {
   "schema": 1,
-  "version": "0.4.58",
+  "version": "0.4.59",
   "channel": "stable",
   "minVersion": "",
-  "magpie": "0.1.7689",
-  "issuedAt": "2026-12-25T21:02:53Z",
+  "magpie": "0.1.7786",
+  "issuedAt": "2026-12-26T21:01:06Z",
   "notes": "",
   "assets": {
     "linux-arm64": {
-      "url": "https://github.com/Purisky/NoKeyOut/releases/download/v0.4.58/nokeyout-0.4.58-linux-arm64.tar.gz",
-      "sha256": "c05468b880e98f4841d35dd18ccfd4f4797dfddf294b23318b5e1373c96e6750",
-      "size": 61690609
+      "url": "https://github.com/Purisky/NoKeyOut/releases/download/v0.4.59/nokeyout-0.4.59-linux-arm64.tar.gz",
+      "sha256": "14de7fbb60bad7527fb6c3a47d0f0ce8ee79eb801a2bc945f44e2caee4f69e64",
+      "size": 61799221
     }
   }
 }
