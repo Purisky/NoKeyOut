@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-#   sudo ./update-magpie-binary.sh 0.1.8083 [--arch aarch64]
+#   sudo ./update-magpie-binary.sh 0.1.8161 [--arch aarch64]
 set -euo pipefail
 NEWVER="${1:-}"; shift || true
 ARCH="${ARCH:-$(uname -m)}"
